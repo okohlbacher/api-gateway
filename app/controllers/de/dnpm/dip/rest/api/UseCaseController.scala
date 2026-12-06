@@ -2,6 +2,7 @@ package de.dnpm.dip.rest.api
 
 
 import java.time.{
+  Instant,
   LocalDate,
   LocalDateTime,
   LocalTime
@@ -24,6 +25,8 @@ import play.api.mvc.{
   RequestHeader,
 }
 import play.api.libs.json.{
+  JsError,
+  JsSuccess,
   Json,
   JsValue,
   OFormat,
@@ -104,6 +107,17 @@ import de.dnpm.dip.auth.api.{
 }
 import de.dnpm.dip.rest.util._
 import de.dnpm.dip.rest.util.sapphyre.Hyper
+
+final case class PatientLookup(id: String)
+object PatientLookup
+{
+  implicit val reads: Reads[PatientLookup] = Reads { json =>
+    (json \ "id").asOpt[String].map(_.strip) match {
+      case Some(id) if id.nonEmpty && id.length <= 256 => JsSuccess(PatientLookup(id))
+      case _ => JsError("Invalid patient ID")
+    }
+  }
+}
 
 final case class QueryPatch[Criteria]
 (
@@ -540,6 +554,51 @@ with AuthorizationOps[UserPermissions]
             )
           )
           .map(JsonResult(_,s"Invalid Query ID ${id.value}"))
+    }
+
+
+  private val patientLookupAudit = org.slf4j.LoggerFactory.getLogger("dnpm.dip.audit")
+
+  def lookupPatient(implicit id: Query.Id): Action[PatientLookup] =
+    AuthorizedAction(
+      parse.byteString.validate { bytes =>
+        scala.util.Try(Json.parse(bytes.toArray).validate[PatientLookup]).toOption
+          .flatMap(_.asOpt)
+          .toRight(BadRequest(Json.toJson(Outcome("Invalid patient ID"))))
+      }
+    )(ReadPatientDirectory,ReadPatientRecord,OwnershipOf(id)).async {
+      implicit req =>
+        queryService.get(id).flatMap {
+          case Some(query) if query.mode.code != Coding(Query.Mode.Local).code || query.criteria.nonEmpty =>
+            Future.successful(BadRequest(Json.toJson(Outcome("Not a local query without criteria"))))
+          case None =>
+            Future.successful(NotFound(Json.toJson(Outcome("Invalid Query ID, your query session probably timed out"))))
+          case Some(_) =>
+            queryService.resultSet(id).map { resultSet =>
+              val matches = resultSet.map { rs =>
+                val hit = rs.patientRecord(Id[Patient](req.body.id))
+                  .filter(_.patient.managingSite.exists(_.code == Site.local.code))
+                  .map(rec => PatientMatch.of[Criteria](rec.patient,None))
+                try {
+                  patientLookupAudit.info(Json.stringify(Json.obj(
+                    "ts" -> Instant.now.toString,
+                    "user" -> req.agent.id,
+                    "useCase" -> useCasePrefix.toString.toUpperCase(java.util.Locale.ROOT),
+                    "action" -> "PATIENT_LOOKUP",
+                    "query" -> id.value,
+                    "outcome" -> (if (hit.isDefined) "HIT" else "NO_HIT"),
+                    "resultCount" -> hit.size,
+                    "patientId" -> hit.map(_.id.value)
+                  )))
+                } catch {
+                  case scala.util.control.NonFatal(_) => ()
+                }
+                Collection(hit.toSeq.map(Hyper(_))).pipe(Hyper(_))
+              }
+              JsonResult(matches,"Invalid Query ID, your query session probably timed out")
+                .withHeaders(CACHE_CONTROL -> CACHE_CONTROL_SETTINGS)
+            }
+        }
     }
 
 

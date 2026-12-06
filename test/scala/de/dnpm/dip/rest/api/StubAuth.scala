@@ -27,7 +27,11 @@ object TestSimilarityPermissions extends PermissionEnumeration
 
 object StubAuthService extends UserAuthenticationService
 {
-  val permissions: Set[String] = Set("test_similarity_search","test_unrelated")
+  val permissions: Set[String] = Set(
+    "test_similarity_search","test_unrelated",
+    "mtb_patient_directory_read","mtb_patient_record_read",
+    "rd_patient_directory_read","rd_patient_record_read"
+  )
 
   override def authenticate(req: RequestHeader)(
     implicit @unused ec: ExecutionContext

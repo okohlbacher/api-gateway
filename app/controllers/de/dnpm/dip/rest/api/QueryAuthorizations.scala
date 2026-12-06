@@ -18,6 +18,8 @@ trait QueryAuthorizations[Agent]
 
   val ReadPatientRecord: Authorization[Agent]
 
+  val ReadPatientDirectory: Authorization[Agent]
+
   def OwnershipOf(id: Query.Id): Authorization[Agent]
 
   def OwnershipOfPreparedQuery(id: PreparedQuery.Id): Authorization[Agent]

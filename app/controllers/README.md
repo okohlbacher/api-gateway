@@ -747,6 +747,48 @@ GET /api/{use-case}/queries/{Query-ID}/patients
 </details>
 
 
+### Find a patient in Eigene Fälle
+
+`POST /api/{use-case}/queries/{Query-ID}/patient-matches:lookup` accepts
+`{"id":"<pseudonym>"}`. It strips surrounding whitespace and requires a non-empty
+string of at most 256 characters. Matching is exact and case-sensitive, within
+the owner's local query session without criteria and restricted to the local
+site. A hit returns a patient-match collection with a record link; a miss returns
+200 with `size: 0`. Responses use `Cache-Control: no-store`.
+
+Assign both `<uc>_patient_directory_rights` and `<uc>_privileged_query_rights`
+(`uc` is `mtb` or `rd`). The directory role is off by default. Where Authup admin
+credentials are not configured, create `<uc>_patient_directory_read` and the role
+`<uc>_patient_directory_rights` manually, giving that role only this permission.
+Use display `MTB: Eigene Fälle einsehen` / `RD: Eigene Fälle einsehen` for the
+permission, and `MTB: Eigene Fälle` / `RD: Eigene Fälle` for the role. Permission
+description: `MTB-Such-Modul: Patienten des eigenen Standorts auflisten und per Pseudonym suchen`
+(replace `MTB` with `RD` for RD). Role description:
+`MTB: Liste der Patienten des eigenen Standorts mit Suche nach Pseudonym; wirksam nur zusammen mit „MTB: Privilegierte Rechte Such-Modul“`
+(again replace `MTB` with `RD`). Agree activation and retention with the data
+protection officer.
+
+Each accepted lookup writes one JSON INFO line through `dnpm.dip.audit`;
+unconfirmed input is never logged. The logger `dnpm.dip.audit` must log at INFO:
+the deployment template's root level INFO enables this, while a higher root
+level (such as Play's built-in default) drops the lines. By default the site's
+normal Logback routing applies. Optionally isolate these lines in their own rolling file under
+`/dnpm_data/logs`, with `maxHistory` agreed with the data protection officer:
+
+```xml
+<appender name="PATIENT_LOOKUP" class="ch.qos.logback.core.rolling.RollingFileAppender">
+  <file>/dnpm_data/logs/patient-lookup.log</file>
+  <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+    <fileNamePattern>/dnpm_data/logs/patient-lookup.%d{yyyy-MM-dd}.log.gz</fileNamePattern>
+    <maxHistory>30</maxHistory> <!-- days agreed with the data protection officer -->
+  </rollingPolicy>
+  <encoder><pattern>%msg%n</pattern></encoder>
+</appender>
+<logger name="dnpm.dip.audit" level="INFO" additivity="false">
+  <appender-ref ref="PATIENT_LOOKUP"/>
+</logger>
+```
+
 ### Get specific PatientRecord from Query ResultSet
 
 ```

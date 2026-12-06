@@ -45,6 +45,7 @@ import de.dnpm.dip.mtb.query.api.{
   RecommendationFilter,
   TherapyFilter,
   MTBQueryPermissions,
+  MTBPatientDirectoryPermissions,
   MTBQueryService
 }
 import de.dnpm.dip.mtb.mvh.api.MTBMVHService
@@ -99,6 +100,9 @@ with MTBHypermedia
 
   override val ReadPatientRecord =
     MTBQueryPermissions.ReadPatientRecord
+
+  override val ReadPatientDirectory =
+    MTBPatientDirectoryPermissions.Read
 
   override val ReadValidationInfos =
     MTBValidationPermissions.ReadValidationInfos

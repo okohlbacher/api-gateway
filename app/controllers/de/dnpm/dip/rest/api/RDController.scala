@@ -37,6 +37,7 @@ import de.dnpm.dip.rd.query.api.{
   HPOFilter,
   DiagnosisFilter,
   RDQueryPermissions,
+  RDPatientDirectoryPermissions,
   RDQueryService
 }
 import de.dnpm.dip.rd.mvh.api.RDMVHService
@@ -87,6 +88,9 @@ with RDHypermedia
 
   override val ReadPatientRecord =
     RDQueryPermissions.ReadPatientRecord
+
+  override val ReadPatientDirectory =
+    RDPatientDirectoryPermissions.Read
 
   override val ReadValidationInfos =
     RDValidationPermissions.ReadValidationInfos

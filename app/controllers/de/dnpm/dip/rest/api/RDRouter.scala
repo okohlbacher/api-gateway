@@ -4,6 +4,7 @@ package de.dnpm.dip.rest.api
 import javax.inject.Inject
 import scala.util.chaining._
 import play.api.routing.sird._
+import play.api.routing.Router.Routes
 import play.api.mvc.Results.Ok
 import play.api.libs.json.Json.toJson
 import de.dnpm.dip.rd.query.api.RDConfig
@@ -14,13 +15,14 @@ import de.dnpm.dip.service.DataUpload
 
 
 class RDRouter @Inject()(
-  override val controller: RDController
+  override val controller: RDController,
+  similarity: RDSimilarityController
 )
 extends UseCaseRouter[RDConfig]
 with FakeDataGen[RDPatientRecord]
 {
 
-  override val additionalRoutes = {
+  private val useCaseRoutes: Routes = {
 
     case GET(p"/queries/${QueryId(id)}/diagnostics") =>
       controller.diagnostics(id)
@@ -40,5 +42,7 @@ with FakeDataGen[RDPatientRecord]
       }
 
   }
+
+  override val additionalRoutes: Routes = similarity.routes orElse useCaseRoutes
 
 }

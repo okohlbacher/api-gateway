@@ -479,6 +479,72 @@ This ValueSet structure is *conceptually* equivalent to [FHIR ValueSet](https://
 
 
 ----
+## Similar Patients API
+
+In the following, `uc` is `mtb` or `rd`. All four endpoints require a Bearer Token
+with the permission `{uc}_similarity_search`, including access to per-patient summaries.
+The routes return `404 Not Found` while `dnpm.dip.similarity.enabled` is not `true`,
+before authentication or body parsing.
+
+### Similarity Configuration
+
+```
+GET /api/{uc}/similarity/config
+```
+
+Returns `SimilarityConfig`: available metrics, presets, parameters and limits.
+
+### Index Patient
+
+```
+GET /api/{uc}/similarity/patients/{id}[?metric={metric}]
+```
+
+Returns `IndexPatientView` for the patient to compare against. Omitting `metric`
+selects the configured default metric.
+
+### Search for Similar Patients
+
+```
+POST /api/{uc}/similarity/searches
+```
+
+Accepts `SearchRequest` and returns `SearchResult` with compact patient rows.
+
+### Explain a Similar Patient
+
+```
+POST /api/{uc}/similarity/explanations
+```
+
+Accepts `ExplanationRequest` and returns `ExplanationResult` for one patient in
+the visible result list. The request repeats the search inputs and supplies
+`rerank` and `patientId`; the server keeps no search session.
+
+See the [similarity library README](https://github.com/dnpm-dip/similarity/blob/main/README.md)
+for the request and response bodies. Both POST bodies require `contract: "v0.3"`.
+
+**Response**
+
+Errors use the gateway JSON issue report (`Outcome`).
+
+| Case | Response |
+| ---- | -------- |
+| Successful request | `200 OK` with the corresponding response body |
+| Malformed JSON, missing or wrongly typed required members (including `contract`), invalid parameters, unknown metric or preset, incompatible use case, or patient without a metric representation | `400 Bad Request` |
+| Missing or invalid authentication | `401 Unauthorized` |
+| Authenticated user lacks `{uc}_similarity_search` | `403 Forbidden` |
+| Feature disabled, unknown index patient, or explanation patient outside the visible result list | `404 Not Found` |
+| POST body has a string `contract` other than `v0.3`; checked before other request members | `409 Conflict` |
+| Service lookup failed, or the selected metric's index is not ready | `503 Service Unavailable` |
+
+With the feature enabled, service construction starts during gateway startup.
+Index-dependent requests return `503` until the index is ready; a failed service
+lookup remains unavailable until restart. Request validation can still return
+`400` or `409` before index readiness is checked.
+
+-------
+
 ## Query API
 
 

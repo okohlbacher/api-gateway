@@ -4,6 +4,7 @@ package de.dnpm.dip.rest.api
 import javax.inject.Inject
 import scala.util.chaining._
 import play.api.routing.sird._
+import play.api.routing.Router.Routes
 import play.api.mvc.Results.Ok
 import play.api.libs.json.Json.toJson
 import de.dnpm.dip.mtb.query.api.MTBConfig
@@ -16,7 +17,8 @@ import de.dnpm.dip.service.DataUpload
 
 
 class MTBRouter @Inject()(
-  override val controller: MTBController
+  override val controller: MTBController,
+  similarity: MTBSimilarityController
 )
 extends UseCaseRouter[MTBConfig]
 with FakeDataGen[MTBPatientRecord]
@@ -29,7 +31,7 @@ with FakeDataGen[MTBPatientRecord]
     KaplanMeier.Grouping.unapply(_)
 
 
-  override val additionalRoutes = {
+  private val useCaseRoutes: Routes = {
 
     case GET(p"/kaplan-meier/config") =>
       controller.kaplanMeierConfig
@@ -74,5 +76,7 @@ with FakeDataGen[MTBPatientRecord]
       }
 
   }
+
+  override val additionalRoutes: Routes = similarity.routes orElse useCaseRoutes
 
 }

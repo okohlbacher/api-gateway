@@ -26,6 +26,9 @@ final class Collection[+T] private (
 object Collection
 {
 
+  def page[T: OWrites](entries: Seq[T], total: Int, offset: Option[Int], limit: Option[Int]): Collection[T] =
+    new Collection[T](entries.map(Json.toJsObject(_)),total,offset,limit)
+
   def apply[T: OWrites](
     ts: Seq[T]
   )(

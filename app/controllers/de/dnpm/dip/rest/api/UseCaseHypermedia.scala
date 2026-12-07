@@ -169,6 +169,29 @@ trait UseCaseHypermedia[UseCase <: UseCaseConfig] extends HypermediaBase
   }
 
 
+  implicit def HyperPatientDirectoryEntry(
+    implicit id: Query.Id
+  ): Hyper.Mapper[PatientDirectoryEntry] =
+    entry => entry.withLinks(
+      "query" -> Link(QueryUri(id)),
+      "patient-record" -> Link(s"${QueryUri(id)}/patient-record/${play.utils.UriEncoding.encodePathSegment(entry.id.value,"UTF-8")}")
+    )
+
+  implicit def HyperPatientDirectory(
+    implicit id: Query.Id, req: play.api.mvc.RequestHeader
+  ): Hyper.Mapper[Collection[Hyper[PatientDirectoryEntry]]] = { entries =>
+    val base = entries.withLinks("query" -> Link(QueryUri(id)))
+    entries.offset match {
+      case None => base
+      case Some(offset) =>
+        val limit = entries.limit.get
+        val sort = PatientDirectory.parameters(req).get.sort
+        def link(off: Int) = Link(s"${QueryUri(id)}/patient-directory?offset=$off&limit=$limit&sort=$sort")
+        val prev = if (offset > 0) base.addLinks("prev" -> link((offset - limit).max(0))) else base
+        if (offset.toLong + limit < entries.size) prev.addLinks("next" -> link(offset + limit)) else prev
+    }
+  }
+
   implicit def HyperPatientRecord(
     implicit id: Query.Id
   ): Hyper.Mapper[UseCase#PatientRecord] = 

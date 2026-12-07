@@ -749,12 +749,30 @@ GET /api/{use-case}/queries/{Query-ID}/patients
 
 ### Find a patient in Eigene Fälle
 
-`POST /api/{use-case}/queries/{Query-ID}/patient-matches:lookup` accepts
-`{"id":"<pseudonym>"}`. It strips surrounding whitespace and requires a non-empty
-string of at most 256 characters. Matching is exact and case-sensitive, within
-the owner's local query session without criteria and restricted to the local
-site. A hit returns a patient-match collection with a record link; a miss returns
-200 with `size: 0`. Responses use `Cache-Control: no-store`.
+`GET /api/{use-case}/queries/{Query-ID}/patient-directory` lists the local site's
+patients in the owner's local query session without criteria. Parameters are
+`offset` (integer ≥ 0, default 0), `limit` (1–100, default 50), and `sort`
+(`id`, `age`, `mainDiagnosis`, `lastBoardDecision`, or their `-` prefixed
+descending forms; default `id`). Invalid parameters return 400. Rows are sorted
+and paged before serialisation; `size` is the total local population. Missing
+values sort last in both directions and ties use ascending pseudonyms.
+
+`POST /api/{use-case}/queries/{Query-ID}/patient-directory:lookup` accepts
+`{"id":"<pseudonym>","exact":false}`. It strips surrounding whitespace and
+requires a non-empty string of at most 256 characters. Full matches ignore case
+at any length; inputs of at least eight characters also match prefixes ignoring
+case. Optional `exact: true` restricts matching to the full case-sensitive id.
+The session and site restrictions are the same as for the list. Exact spelling
+comes first, then other full matches, then prefixes, with pseudonyms in code-point
+order within each group. At most ten rows are returned, with `limit: 10` and
+`size` counting all matches. Query-string sort and paging are ignored. A miss
+returns 200 with `size: 0` and empty `entries`.
+
+Both routes require `<uc>_patient_directory_read`, `<uc>_patient_record_read`
+and ownership. Both return directory rows with demographics, `mainDiagnosis`
+and optional `lastBoardDecision`, encoded record links and `Cache-Control: no-store`.
+The old POST `patient-matches:lookup` has no alias; GET `patient-matches` stays
+unchanged for the query results tab.
 
 Assign both `<uc>_patient_directory_rights` and `<uc>_privileged_query_rights`
 (`uc` is `mtb` or `rd`). The directory role is off by default. Where Authup admin
@@ -769,7 +787,11 @@ description: `MTB-Such-Modul: Patienten des eigenen Standorts auflisten und per 
 protection officer.
 
 Each accepted lookup writes one JSON INFO line through `dnpm.dip.audit`;
-unconfirmed input is never logged. The logger `dnpm.dip.audit` must log at INFO:
+fields are `ts`, `user` (token subject), `useCase`, `action` (`PATIENT_LOOKUP`),
+`query`, `outcome` (`HIT` or `NO_HIT`), `resultCount` (all matches), and
+`patientIds` (the returned ids in response order, at most ten). Rejected requests
+write no access event. Raw input, input length and match kind are never logged;
+a logging failure does not block the response. The logger `dnpm.dip.audit` must log at INFO:
 the deployment template's root level INFO enables this, while a higher root
 level (such as Play's built-in default) drops the lines. By default the site's
 normal Logback routing applies. Optionally isolate these lines in their own rolling file under

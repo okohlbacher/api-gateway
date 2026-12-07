@@ -184,7 +184,9 @@ abstract class UseCaseRouter[UseCase <: UseCaseConfig] extends SimpleRouter
 
     case GET(p"/queries/${QueryId(id)}/patient-matches") => controller.patientMatches(id)
 
-    case POST(p"/queries/${QueryId(id)}/patient-matches:lookup") => controller.lookupPatient(id)
+    case GET(p"/queries/${QueryId(id)}/patient-directory") => controller.patientDirectory(id)
+
+    case POST(p"/queries/${QueryId(id)}/patient-directory:lookup") => controller.lookupPatient(id)
 
     case GET(p"/queries/${QueryId(id)}/patient-record"?q"id=${PatId(patId)}") => controller.patientRecord(id,patId)
 

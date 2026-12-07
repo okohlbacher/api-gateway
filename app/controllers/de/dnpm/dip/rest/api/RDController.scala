@@ -70,6 +70,8 @@ with RDHypermedia
   override implicit val patientSetter: (RDPatientRecord,Patient) => RDPatientRecord =
     (record,patient) => record.copy(patient = patient)
 
+  override protected val mainDiagnosis = RDController.directoryDiagnosis _
+
   override val validationService: RDValidationService =
     RDValidationService.getInstance.get
 
@@ -157,4 +159,19 @@ with RDHypermedia
         .map(Ok(_))
     }
 
+}
+
+object RDController
+{
+  private[api] def directoryDiagnosis(record: RDPatientRecord): Coding[Any] = {
+    import RDDiagnosis.VerificationStatus._
+    val ranks = Map(Confirmed -> 3,Partial -> 2,Provisional -> 1,Unconfirmed -> 0)
+    val diagnosis = record.diagnoses.toList.maxBy(d => (ranks(d.verificationStatus.code.enumValue),d.recordedOn))
+    val systems = Seq(
+      Coding.System[de.dnpm.dip.rd.model.Orphanet].uri,
+      Coding.System[de.dnpm.dip.coding.icd.ICD10GM].uri,
+      Coding.System[de.dnpm.dip.rd.model.AlphaIDSE].uri
+    )
+    diagnosis.codes.toList.minBy(code => systems.indexOf(code.system))
+  }
 }

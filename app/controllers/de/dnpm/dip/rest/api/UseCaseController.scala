@@ -22,6 +22,7 @@ import play.api.mvc.{
   Action,
   AnyContent,
   BaseController,
+  EssentialAction,
   RequestHeader,
 }
 import play.api.libs.json.{
@@ -108,12 +109,18 @@ import de.dnpm.dip.auth.api.{
 import de.dnpm.dip.rest.util._
 import de.dnpm.dip.rest.util.sapphyre.Hyper
 
-final case class PatientLookup(id: String)
+final case class PatientLookup(id: String, exact: Boolean = false)
 object PatientLookup
 {
   implicit val reads: Reads[PatientLookup] = Reads { json =>
     (json \ "id").asOpt[String].map(_.strip) match {
-      case Some(id) if id.nonEmpty && id.length <= 256 => JsSuccess(PatientLookup(id))
+      case Some(id) if id.nonEmpty && id.length <= 256 =>
+        (json \ "exact").toOption match {
+          case None => JsSuccess(PatientLookup(id))
+          case Some(value) => value.asOpt[Boolean].fold[play.api.libs.json.JsResult[PatientLookup]](
+            JsError("Invalid patient ID")
+          )(exact => JsSuccess(PatientLookup(id,exact)))
+        }
       case _ => JsError("Invalid patient ID")
     }
   }
@@ -172,6 +179,8 @@ with AuthorizationOps[UserPermissions]
   protected implicit val completer: Completer[PatientRecord]
 
   protected implicit val patientSetter: (PatientRecord,Patient) => PatientRecord
+
+  protected val mainDiagnosis: PatientRecord => Coding[Any]
 
   protected implicit val authService: UserAuthenticationService =
     UserAuthenticationService.getInstance.get
@@ -559,47 +568,86 @@ with AuthorizationOps[UserPermissions]
 
   private val patientLookupAudit = org.slf4j.LoggerFactory.getLogger("dnpm.dip.audit")
 
-  def lookupPatient(implicit id: Query.Id): Action[PatientLookup] =
-    AuthorizedAction(
+  private def directoryAction[A](bodyParser: play.api.mvc.BodyParser[A])(implicit id: Query.Id) =
+    AuthorizedAction(bodyParser)(ReadPatientDirectory,ReadPatientRecord,OwnershipOf(id))
+
+  private def noStore(a: EssentialAction): EssentialAction =
+    EssentialAction(rh => a(rh).map(_.withHeaders(CACHE_CONTROL -> CACHE_CONTROL_SETTINGS)))
+
+  private def directoryResults[T](id: Query.Id)(f: Results => T)(
+    implicit req: AuthenticatedRequest[UserPermissions,_], writes: play.api.libs.json.Writes[T]
+  ): Future[play.api.mvc.Result] =
+    queryService.get(id).flatMap {
+      case Some(query) if query.mode.code != Coding(Query.Mode.Local).code || query.criteria.nonEmpty =>
+        Future.successful(BadRequest(Json.toJson(Outcome("Not a local query without criteria"))))
+      case None =>
+        Future.successful(NotFound(Json.toJson(Outcome("Invalid Query ID, your query session probably timed out"))))
+      case Some(_) =>
+        queryService.resultSet(id).map(rs =>
+          JsonResult(rs.map(f),"Invalid Query ID, your query session probably timed out"))
+    }
+
+  private def localRecords(rs: Results): Seq[PatientRecord] =
+    rs.results.map(_.record.data)
+      .filter(_.patient.managingSite.exists(_.code == Site.local.code))
+
+  private def directoryEntry(rec: PatientRecord): PatientDirectoryEntry = {
+    val p = rec.patient
+    PatientDirectoryEntry(p.id,p.managingSite,p.gender,p.age,p.vitalStatus,
+      mainDiagnosis(rec),rec.getCarePlans.map(_.issuedOn).maxOption)
+  }
+
+  def patientDirectory(implicit id: Query.Id): EssentialAction =
+    noStore(directoryAction(parse.default).async {
+      implicit req =>
+        PatientDirectory.parameters(req) match {
+          case None => Future.successful(BadRequest(Json.toJson(Outcome("Invalid offset, limit or sort"))))
+          case Some(params) => directoryResults(id) { rs =>
+            val rows = localRecords(rs).map(directoryEntry).sorted(PatientDirectory.ordering(params.sort))
+            val page = rows.drop(params.offset).take(params.limit)
+            Collection.page(page.map(Hyper(_)),rows.size,Some(params.offset),Some(params.limit)).pipe(Hyper(_))
+          }
+        }
+    })
+
+  def lookupPatient(implicit id: Query.Id): EssentialAction =
+    noStore(directoryAction(
       parse.byteString.validate { bytes =>
         scala.util.Try(Json.parse(bytes.toArray).validate[PatientLookup]).toOption
           .flatMap(_.asOpt)
           .toRight(BadRequest(Json.toJson(Outcome("Invalid patient ID"))))
       }
-    )(ReadPatientDirectory,ReadPatientRecord,OwnershipOf(id)).async {
-      implicit req =>
-        queryService.get(id).flatMap {
-          case Some(query) if query.mode.code != Coding(Query.Mode.Local).code || query.criteria.nonEmpty =>
-            Future.successful(BadRequest(Json.toJson(Outcome("Not a local query without criteria"))))
-          case None =>
-            Future.successful(NotFound(Json.toJson(Outcome("Invalid Query ID, your query session probably timed out"))))
-          case Some(_) =>
-            queryService.resultSet(id).map { resultSet =>
-              val matches = resultSet.map { rs =>
-                val hit = rs.patientRecord(Id[Patient](req.body.id))
-                  .filter(_.patient.managingSite.exists(_.code == Site.local.code))
-                  .map(rec => PatientMatch.of[Criteria](rec.patient,None))
-                try {
-                  patientLookupAudit.info(Json.stringify(Json.obj(
-                    "ts" -> Instant.now.toString,
-                    "user" -> req.agent.id,
-                    "useCase" -> useCasePrefix.toString.toUpperCase(java.util.Locale.ROOT),
-                    "action" -> "PATIENT_LOOKUP",
-                    "query" -> id.value,
-                    "outcome" -> (if (hit.isDefined) "HIT" else "NO_HIT"),
-                    "resultCount" -> hit.size,
-                    "patientId" -> hit.map(_.id.value)
-                  )))
-                } catch {
-                  case scala.util.control.NonFatal(_) => ()
-                }
-                Collection(hit.toSeq.map(Hyper(_))).pipe(Hyper(_))
-              }
-              JsonResult(matches,"Invalid Query ID, your query session probably timed out")
-                .withHeaders(CACHE_CONTROL -> CACHE_CONTROL_SETTINGS)
-            }
+    ).async {
+      implicit req => directoryResults(id) { rs =>
+        val input = req.body.id
+        val matches = localRecords(rs).flatMap { rec =>
+          val value = rec.patient.id.value
+          val rank =
+            if (value == input) Some(0)
+            else if (req.body.exact) None
+            else if (value.equalsIgnoreCase(input)) Some(1)
+            else if (input.length >= 8 && value.regionMatches(true,0,input,0,input.length)) Some(2)
+            else None
+          rank.map(_ -> rec)
+        }.sortBy { case (rank,rec) => (rank,rec.patient.id.value) }
+        val page = matches.take(10).map { case (_,rec) => directoryEntry(rec) }
+        try {
+          patientLookupAudit.info(Json.stringify(Json.obj(
+            "ts" -> Instant.now.toString,
+            "user" -> req.agent.id,
+            "useCase" -> useCasePrefix.toString.toUpperCase(java.util.Locale.ROOT),
+            "action" -> "PATIENT_LOOKUP",
+            "query" -> id.value,
+            "outcome" -> (if (matches.nonEmpty) "HIT" else "NO_HIT"),
+            "resultCount" -> matches.size,
+            "patientIds" -> page.map(_.id.value)
+          )))
+        } catch {
+          case scala.util.control.NonFatal(_) => ()
         }
-    }
+        Collection.page(page.map(Hyper(_)),matches.size,None,Some(10)).pipe(Hyper(_))
+      }
+    })
 
 
   def patientRecord(

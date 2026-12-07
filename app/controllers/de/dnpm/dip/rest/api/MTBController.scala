@@ -82,6 +82,8 @@ with MTBHypermedia
   override implicit val patientSetter: (MTBPatientRecord,Patient) => MTBPatientRecord =
     (record,patient) => record.copy(patient = patient)
 
+  override protected val mainDiagnosis = MTBController.directoryDiagnosis _
+
   override val validationService: MTBValidationService =
     MTBValidationService.getInstance.get
 
@@ -327,4 +329,12 @@ with MTBHypermedia
         .map(Ok(_))
     }
 
+}
+
+object MTBController
+{
+  private[api] def directoryDiagnosis(record: MTBPatientRecord): Coding[Any] =
+    record.diagnoses.find(_.`type`.latestBy(_.date).value.code.enumValue ==
+      de.dnpm.dip.mtb.model.MTBDiagnosis.Type.Main)
+      .getOrElse(record.diagnoses.head).code
 }

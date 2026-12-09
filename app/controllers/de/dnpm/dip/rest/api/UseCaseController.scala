@@ -182,6 +182,9 @@ with AuthorizationOps[UserPermissions]
 
   protected val mainDiagnosis: PatientRecord => Coding[Any]
 
+  // Whether the case counts as solved; None where the use case has no such notion.
+  protected val solved: PatientRecord => Option[Boolean] = _ => None
+
   protected implicit val authService: UserAuthenticationService =
     UserAuthenticationService.getInstance.get
 
@@ -591,10 +594,14 @@ with AuthorizationOps[UserPermissions]
     rs.results.map(_.record.data)
       .filter(_.patient.managingSite.exists(_.code == Site.local.code))
 
-  private def directoryEntry(rec: PatientRecord): PatientDirectoryEntry = {
-    val p = rec.patient
-    PatientDirectoryEntry(p.id,p.managingSite,p.gender,p.age,p.vitalStatus,
-      mainDiagnosis(rec),rec.getCarePlans.map(_.issuedOn).maxOption)
+  private def directoryEntries(records: Seq[PatientRecord]): Seq[PatientDirectoryEntry] = {
+    val codes = records.map(rec => PatientDirectory.shortId(rec.patient.id.value))
+    val counts = codes.groupMapReduce(identity)(_ => 1)(_ + _)
+    records.zip(codes).map { case (rec,code) =>
+      val p = rec.patient
+      PatientDirectoryEntry(p.id,p.managingSite,p.gender,p.age,p.vitalStatus,
+        mainDiagnosis(rec),rec.getCarePlans.map(_.issuedOn).maxOption,code,counts(code) > 1,solved(rec))
+    }
   }
 
   def patientDirectory(implicit id: Query.Id): EssentialAction =
@@ -603,7 +610,7 @@ with AuthorizationOps[UserPermissions]
         PatientDirectory.parameters(req) match {
           case None => Future.successful(BadRequest(Json.toJson(Outcome("Invalid offset, limit or sort"))))
           case Some(params) => directoryResults(id) { rs =>
-            val rows = localRecords(rs).map(directoryEntry).sorted(PatientDirectory.ordering(params.sort))
+            val rows = directoryEntries(localRecords(rs)).filter(params.keep).sorted(PatientDirectory.ordering(params.sort))
             val page = rows.drop(params.offset).take(params.limit)
             Collection.page(page.map(Hyper(_)),rows.size,Some(params.offset),Some(params.limit)).pipe(Hyper(_))
           }
@@ -620,17 +627,25 @@ with AuthorizationOps[UserPermissions]
     ).async {
       implicit req => directoryResults(id) { rs =>
         val input = req.body.id
-        val matches = localRecords(rs).flatMap { rec =>
-          val value = rec.patient.id.value
+        val code = PatientDirectory.shortIdInput(input).filterNot(_ => req.body.exact)
+        // The list filters do not apply: the lookup always searches all local patients.
+        val matches = directoryEntries(localRecords(rs)).flatMap { entry =>
+          val value = entry.id.value
           val rank =
             if (value == input) Some(0)
             else if (req.body.exact) None
             else if (value.equalsIgnoreCase(input)) Some(1)
             else if (input.length >= 8 && value.regionMatches(true,0,input,0,input.length)) Some(2)
+            else if (code.contains(entry.shortId)) Some(3)
             else None
-          rank.map(_ -> rec)
-        }.sortBy { case (rank,rec) => (rank,rec.patient.id.value) }
-        val page = matches.take(10).map { case (_,rec) => directoryEntry(rec) }
+          rank.map(_ -> entry)
+        }.sortBy { case (rank,entry) => (rank,entry.id.value) }
+        val page = matches.take(10).map(_._2)
+        val matchedBy = matches.map(_._1).distinct.map {
+          case 0 | 1 => "id"
+          case 2 => "prefix"
+          case _ => "shortId"
+        }
         try {
           patientLookupAudit.info(Json.stringify(Json.obj(
             "ts" -> Instant.now.toString,
@@ -640,6 +655,7 @@ with AuthorizationOps[UserPermissions]
             "query" -> id.value,
             "outcome" -> (if (matches.nonEmpty) "HIT" else "NO_HIT"),
             "resultCount" -> matches.size,
+            "matchedBy" -> matchedBy,
             "patientIds" -> page.map(_.id.value)
           )))
         } catch {

@@ -185,8 +185,9 @@ trait UseCaseHypermedia[UseCase <: UseCaseConfig] extends HypermediaBase
       case None => base
       case Some(offset) =>
         val limit = entries.limit.get
-        val sort = PatientDirectory.parameters(req).get.sort
-        def link(off: Int) = Link(s"${QueryUri(id)}/patient-directory?offset=$off&limit=$limit&sort=$sort")
+        val params = PatientDirectory.parameters(req).get
+        def link(off: Int) =
+          Link(s"${QueryUri(id)}/patient-directory?offset=$off&limit=$limit&sort=${params.sort}${params.filterQuery}")
         val prev = if (offset > 0) base.addLinks("prev" -> link((offset - limit).max(0))) else base
         if (offset.toLong + limit < entries.size) prev.addLinks("next" -> link(offset + limit)) else prev
     }

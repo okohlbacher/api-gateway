@@ -5,6 +5,7 @@ import play.api.test.Helpers._
 import de.dnpm.dip.model.Site
 import de.dnpm.dip.service.query.{Query, UseCaseConfig}
 import de.dnpm.dip.coding.Coding
+import de.dnpm.dip.rd.model.RDDiagnosis
 
 class PatientDirectorySpec extends PatientDirectoryFixture
 {
@@ -51,9 +52,12 @@ class PatientDirectorySpec extends PatientDirectoryFixture
             (entry \ "lastBoardDecision").asOpt[String] mustBe rec.getCarePlans.map(_.issuedOn).maxOption.map(_.toString)
             (entry \ "_links" \ "patient-record").as[String] mustBe
               s"/$uc/queries/${f.id.value}/patient-record/${play.utils.UriEncoding.encodePathSegment(rec.patient.id.value,"UTF-8")}"
+            (entry \ "shortId").as[String] mustBe PatientDirectory.shortId(rec.patient.id.value)
+            (entry \ "shortIdShared").as[Boolean] mustBe
+              (local.count(r => PatientDirectory.shortId(r.patient.id.value) == PatientDirectory.shortId(rec.patient.id.value)) > 1)
             entry.as[play.api.libs.json.JsObject].keys mustBe
-              (Set("id","managingSite","gender","age","vitalStatus","mainDiagnosis","_links") ++
-                Option.when(rec.getCarePlans.nonEmpty)("lastBoardDecision"))
+              (Set("id","managingSite","gender","age","vitalStatus","mainDiagnosis","shortId","shortIdShared","_links") ++
+                Option.when(rec.getCarePlans.nonEmpty)("lastBoardDecision") ++ Option.when(uc == "rd")("solved"))
           }
           val links = (json \ "_links").as[Map[String,String]]
           links.get("prev") mustBe Option.when(offset > 0)(
@@ -79,7 +83,9 @@ class PatientDirectorySpec extends PatientDirectoryFixture
       val f = make()
       for (query <- Seq("offset=-1","offset=abc","offset=2147483648","offset=1.5",
                         "limit=0","limit=101","limit=abc","limit=2147483648",
-                        "sort=abc","sort=age.value","sort=-age.value","sort=id,age","sort=")) {
+                        "sort=abc","sort=age.value","sort=-age.value","sort=id,age","sort=",
+                        "since=2025-13-01","since=2025-1-1","since=+2025-01-01","since=","since=yesterday",
+                        "unsolved=1","unsolved=yes","unsolved=")) {
         val response = f.list("?" + query)
         rejected(response,BAD_REQUEST)
         contentAsJson(response) mustBe issues("Invalid offset, limit or sort")
@@ -110,6 +116,35 @@ class PatientDirectorySpec extends PatientDirectoryFixture
       audit.list mustBe empty
     }
 
+    it must "filter by inclusive board decision date and unsolved state and keep both in the page links" in {
+      val f = make()
+      val local = f.records.filter(_.patient.managingSite.exists(_.code == Site.local.code))
+      val since = java.time.LocalDate.of(2025,2,1)
+      def decision(r: U#PatientRecord) = r.getCarePlans.map(_.issuedOn).maxOption
+      def solvedOf(r: U#PatientRecord): Boolean = r match {
+        case rd: de.dnpm.dip.rd.model.RDPatientRecord => RDController.solved(rd)
+        case _ => false
+      }
+      val dated = local.filter(r => decision(r).exists(!_.isBefore(since)))
+      dated.size must be > 0
+      dated.size must be < local.size
+      val cases = Seq(
+        s"&since=$since" -> dated,
+        "&unsolved=true" -> local.filterNot(solvedOf),
+        s"&since=$since&unsolved=true" -> dated.filterNot(solvedOf),
+        "&unsolved=false" -> local
+      )
+      if (uc == "rd") local.filterNot(solvedOf).size must be < local.size
+      for ((query,expected) <- cases) {
+        val json = contentAsJson(f.list(s"?offset=0&limit=100&sort=-lastBoardDecision$query"))
+        (json \ "size").as[Int] mustBe expected.size
+        (json \ "entries").as[Seq[JsValue]].map(v => (v \ "id").as[String]).toSet mustBe expected.map(_.patient.id.value).toSet
+      }
+      val links = (contentAsJson(f.list(s"?offset=1&limit=1&sort=id&unsolved=true&since=$since")) \ "_links").as[Map[String,String]]
+      links("prev") mustBe s"/$uc/queries/${f.id.value}/patient-directory?offset=0&limit=1&sort=id&since=$since&unsolved=true"
+      if (uc == "mtb") links("next") mustBe s"/$uc/queries/${f.id.value}/patient-directory?offset=2&limit=1&sort=id&since=$since&unsolved=true"
+    }
+
     it must "wrap only the requested page of directory rows" in {
       val f = make()
       f.records.count(_.patient.managingSite.exists(_.code == Site.local.code)) must be > 3
@@ -124,6 +159,30 @@ class PatientDirectorySpec extends PatientDirectoryFixture
 
   checks[de.dnpm.dip.mtb.query.api.MTBConfig]("mtb",() => mtb(),MTBController.directoryDiagnosis _)
   checks[de.dnpm.dip.rd.query.api.RDConfig]("rd",() => rd(),RDController.directoryDiagnosis _)
+
+  "Short code" must "be pinned by test vectors, ignore case and use the Crockford alphabet" in {
+    PatientDirectory.shortId("") mustBe "0HS7E7"
+    PatientDirectory.shortId("a") mustBe "J0RA9F"
+    PatientDirectory.shortId("4d593b1e-c778-4f06-b6ef-94617c3111a1") mustBe "55SCMN"
+    PatientDirectory.shortId("4D593B1E-C778-4F06-B6EF-94617C3111A1") mustBe "55SCMN"
+    PatientDirectory.shortId("cde81efe-b853-5e23-beff-015b38ff99aa") mustBe "9HB60T"
+    PatientDirectory.shortId("Ärztin") mustBe "NAS3G1"
+    PatientDirectory.shortIdInput("55scmn") mustBe Some("55SCMN")
+    PatientDirectory.shortIdInput("oIl0ab") mustBe Some("0110AB")
+    for (bad <- Seq("55SCM","55SCMNN","55SCMU","55S-MN","SDHH","")) PatientDirectory.shortIdInput(bad) mustBe None
+  }
+
+  "RD solved" must "require a confirmed diagnosis" in {
+    import cats.data.NonEmptyList
+    import de.dnpm.dip.rd.model.RDDiagnosis.VerificationStatus._
+    val record = rd().records.head
+    val template = record.diagnoses.head
+    def withStatus(statuses: RDDiagnosis.VerificationStatus.Value*) =
+      record.copy(diagnoses = NonEmptyList.fromListUnsafe(statuses.toList.map(st => template.copy(verificationStatus = Coding(st)))))
+    for (st <- Seq(Partial,Provisional,Unconfirmed)) RDController.solved(withStatus(st)) mustBe false
+    RDController.solved(withStatus(Confirmed)) mustBe true
+    RDController.solved(withStatus(Provisional,Confirmed)) mustBe true
+  }
 
   "MTB directory diagnosis" must "use the latest type, first main and first diagnosis fallback" in {
     import cats.data.NonEmptyList

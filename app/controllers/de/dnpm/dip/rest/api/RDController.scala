@@ -72,6 +72,8 @@ with RDHypermedia
 
   override protected val mainDiagnosis = RDController.directoryDiagnosis _
 
+  override protected val solved: RDPatientRecord => Option[Boolean] = record => Some(RDController.solved(record))
+
   override val validationService: RDValidationService =
     RDValidationService.getInstance.get
 
@@ -163,6 +165,10 @@ with RDHypermedia
 
 object RDController
 {
+  // Solved: at least one diagnosis is confirmed (partial, provisional and unconfirmed count as unsolved).
+  private[api] def solved(record: RDPatientRecord): Boolean =
+    record.diagnoses.exists(_.verificationStatus.code.enumValue == RDDiagnosis.VerificationStatus.Confirmed)
+
   private[api] def directoryDiagnosis(record: RDPatientRecord): Coding[Any] = {
     import RDDiagnosis.VerificationStatus._
     val ranks = Map(Confirmed -> 3,Partial -> 2,Provisional -> 1,Unconfirmed -> 0)

@@ -52,7 +52,8 @@ abstract class PatientDirectoryFixture extends AnyFlatSpec with Matchers with Be
     val records: Seq[U#PatientRecord],
     diagnosis: U#PatientRecord => Coding[Any],
     directory: Authorization[UserPermissions],
-    readRecord: Authorization[UserPermissions]
+    readRecord: Authorization[UserPermissions],
+    solvedOf: U#PatientRecord => Option[Boolean] = (_: U#PatientRecord) => None
   )(implicit recordFormat: OFormat[U#PatientRecord], criteriaFormat: OFormat[U#Criteria])
   {
     val criteriaReads: OFormat[U#Criteria] = criteriaFormat
@@ -107,6 +108,7 @@ abstract class PatientDirectoryFixture extends AnyFlatSpec with Matchers with Be
       override protected implicit val patientSetter: (U#PatientRecord,Patient) => U#PatientRecord =
         (_,_) => throw new AssertionError("Lookup must not change a record")
       override protected val mainDiagnosis = diagnosis
+      override protected val solved = solvedOf
       override implicit def HyperPatientDirectoryEntry(
         implicit id: Query.Id
       ): Hyper.Mapper[PatientDirectoryEntry] = {
@@ -189,11 +191,14 @@ abstract class PatientDirectoryFixture extends AnyFlatSpec with Matchers with Be
         birthDate = java.time.YearMonth.of(1970 + index % 3,1),dateOfDeath = None),
         diagnoses = record.diagnoses.map(_.copy(codes = cats.data.NonEmptyList.one(
           Coding[de.dnpm.dip.rd.model.Orphanet](s"ORPHA:${index % 3}",s"Diagnosis $index","2026")
-            .asInstanceOf[Coding[de.dnpm.dip.rd.model.RDDiagnosis.Systems]]))),
+            .asInstanceOf[Coding[de.dnpm.dip.rd.model.RDDiagnosis.Systems]]),
+          verificationStatus = Coding(if (index % 2 == 0) de.dnpm.dip.rd.model.RDDiagnosis.VerificationStatus.Confirmed
+            else de.dnpm.dip.rd.model.RDDiagnosis.VerificationStatus.Partial))),
         carePlans = record.carePlans.flatMap(plan => cats.data.NonEmptyList.of(
           plan.copy(issuedOn = java.time.LocalDate.of(2025,index % 2 + 1,1)),
           plan.copy(issuedOn = java.time.LocalDate.of(2024,1,1)))))
-    },RDController.directoryDiagnosis _,RDPatientDirectoryPermissions.Read,RDQueryPermissions.ReadPatientRecord)
+    },RDController.directoryDiagnosis _,RDPatientDirectoryPermissions.Read,RDQueryPermissions.ReadPatientRecord,
+      (r: RDPatientRecord) => Some(RDController.solved(r)))
   }
 
   protected def withLogs[A](test: (ListAppender[ILoggingEvent],ListAppender[ILoggingEvent]) => A): A = {
@@ -298,7 +303,7 @@ abstract class PatientDirectoryFixture extends AnyFlatSpec with Matchers with Be
         event.getFormattedMessage must not include "\n"
         val line = Json.parse(event.getFormattedMessage)
         line.as[play.api.libs.json.JsObject].keys mustBe
-          Set("ts","user","useCase","action","query","outcome","resultCount","patientIds")
+          Set("ts","user","useCase","action","query","outcome","resultCount","matchedBy","patientIds")
         Instant.parse((line \ "ts").as[String]).isAfter(Instant.now.minusSeconds(60)) mustBe true
         (line \ "user").as[String] mustBe "it-user"
         (line \ "useCase").as[String] mustBe uc.toUpperCase(java.util.Locale.ROOT)
@@ -387,6 +392,24 @@ abstract class PatientDirectoryFixture extends AnyFlatSpec with Matchers with Be
         (line \ "patientId").toOption mustBe None
       }
       audit.list.size mustBe 13
+    }
+
+    it must "match short codes case-insensitively with O/I/L folding, after identifiers, never when exact" in withLogs { (audit,_) =>
+      val f = make()
+      val local = f.records.filter(_.patient.managingSite.exists(_.code == Site.local.code)).map(_.patient.id.value)
+      val code = PatientDirectory.shortId(f.patientId)
+      val expected = local.filter(id => PatientDirectory.shortId(id) == code).sorted
+      val typed = code.toLowerCase(java.util.Locale.ROOT).replace('0','o').replace('1','l')
+      for (input <- Seq(code,typed)) {
+        val json = contentAsJson(f.send(Json.obj("id" -> input).toString))
+        (json \ "entries").as[Seq[JsValue]].map(v => (v \ "id").as[String]) mustBe expected
+        (json \ "entries").as[Seq[JsValue]].map(v => (v \ "shortId").as[String]).toSet mustBe Set(code)
+      }
+      val exact = contentAsJson(f.send(Json.obj("id" -> code,"exact" -> true).toString))
+      (exact \ "entries").as[Seq[JsValue]] mustBe empty
+      val events = audit.list.asScala.toSeq.map(e => Json.parse(e.getFormattedMessage))
+      (events.head \ "matchedBy").as[Seq[String]] mustBe Seq("shortId")
+      (events.last \ "matchedBy").as[Seq[String]] mustBe empty
     }
 
     it must "rank full matches before prefixes even when a prefix sorts earlier" in {
